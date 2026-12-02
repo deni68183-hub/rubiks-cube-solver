@@ -1,17 +1,19 @@
 // Rubik's Cube solver — Kociemba two-phase algorithm, implemented from scratch.
 //
 // Input:  54-character facelet strings (Kociemba order U,R,F,D,L,B; 9 facelets
-//         per face), gathered from argv[2] / ./cube.txt / *.txt / subdirs / stdin.
-// Output: one solution per cube on stdout, Singmaster notation, half-turn metric.
+//         per face). Primary source is the grader layout: one subdirectory
+//         per instance under $MAKEFUN_INPUT_DIR (default /input), each holding
+//         a cube.txt. Fallbacks: argv[2] / ./cube.txt / *.txt / subdirs / stdin.
+// Output: in the grader layout, <id>/solution.txt under $MAKEFUN_OUTPUT_DIR
+//         (default /output); solutions are also printed to stdout, one per
+//         cube, Singmaster notation, half-turn metric.
 //
 // All move and pruning tables are generated at startup by deterministic BFS
 // (no data files, no network, no randomness, no wall-clock cutoffs — the search
 // is bounded by a fixed node budget, so output is fully deterministic).
 
-declare const require: (id: string) => any;
-declare const process: any;
-const fs = require("node:fs");
-const path = require("node:path");
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 // ---------------------------------------------------------------------------
 // Cubie-level cube definition (standard Kociemba conventions)
@@ -22,7 +24,7 @@ const path = require("node:path");
 
 const CORNER_FACELET: number[][] = [
   [8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11],
-  [29, 26, 15], [27, 44, 24], [35, 42, 53], [33, 51, 17],
+  [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51],
 ];
 const EDGE_FACELET: number[][] = [
   [5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25],
@@ -482,16 +484,17 @@ function solveFaceletString(s: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// I/O adapter. Instances are gathered from the first source that yields any,
-// in this order:
+// I/O adapter. The primary source is the grader layout (see runGraderLayout
+// below). When it is absent or yields no instance, instances are gathered
+// from the first fallback source that yields any, in this order:
 //   1. argv[2]: a file, or a directory (its *.txt files, sorted by name)
 //   2. ./cube.txt in the working directory
 //   3. *.txt files directly in the working directory containing a facelet
 //      token (sorted by name)
 //   4. subdirectories of the working directory each containing cube.txt
 //   5. stdin (read to EOF)
-// Each instance remembers an optional solution.txt path (written when the
-// instance came from a cube.txt file).
+// Each fallback instance remembers an optional solution.txt path (written
+// when the instance came from a cube.txt file).
 // ---------------------------------------------------------------------------
 
 type Instance = { facelets: string; solutionPath: string | null };
@@ -516,6 +519,45 @@ function isDir(p: string): boolean {
 }
 function listDir(p: string): string[] {
   try { return fs.readdirSync(p).sort(); } catch { return []; }
+}
+
+// ---------------------------------------------------------------------------
+// Grader layout (primary): $MAKEFUN_INPUT_DIR (default /input) holds one
+// subdirectory per instance id (sorted), each with a cube.txt containing the
+// 54-char facelet string. For every id, the solution is written to
+// $MAKEFUN_OUTPUT_DIR (default /output) as <id>/solution.txt (created with
+// parents). An id whose cube.txt yields no token, or whose cube fails to
+// solve, gets an empty solution.txt (counts as unanswered) instead of
+// aborting the whole run. Solutions are also printed to stdout, one per id.
+// Returns true when the layout was present and produced at least one
+// instance; false means the caller should use the fallback chain.
+// ---------------------------------------------------------------------------
+function runGraderLayout(): boolean {
+  const inputDir = process.env.MAKEFUN_INPUT_DIR ?? "/input";
+  const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+  if (!isDir(inputDir)) return false;
+  const jobs: { id: string; facelets: string | null }[] = [];
+  for (const id of listDir(inputDir)) {
+    if (!isDir(path.join(inputDir, id))) continue;
+    const content = readFileSafe(path.join(inputDir, id, "cube.txt"));
+    const tokens = content === null ? [] : extractTokens(content);
+    jobs.push({ id, facelets: tokens.length > 0 ? tokens[0] : null });
+  }
+  if (!jobs.some((j) => j.facelets !== null)) return false;
+  const lines: string[] = [];
+  for (const job of jobs) {
+    let sol = "";
+    if (job.facelets !== null) {
+      try { sol = solveFaceletString(job.facelets); } catch { sol = ""; }
+    }
+    lines.push(sol);
+    try {
+      fs.mkdirSync(path.join(outputDir, job.id), { recursive: true });
+      fs.writeFileSync(path.join(outputDir, job.id, "solution.txt"), sol + "\n");
+    } catch { /* ignore */ }
+  }
+  process.stdout.write(lines.join("\n") + "\n");
+  return true;
 }
 
 function instancesFromFile(filePath: string): Instance[] {
@@ -584,6 +626,7 @@ function gatherInstances(): Instance[] {
 }
 
 function main(): void {
+  if (runGraderLayout()) return;
   const instances = gatherInstances();
   if (instances.length === 0) return; // empty input: exit 0 quietly
   const lines: string[] = [];
